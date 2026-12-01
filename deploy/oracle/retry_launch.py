@@ -80,6 +80,7 @@ def main():
             except oci.exceptions.ServiceError as e:
                 if "capacity" in (e.message or "").lower():
                     print(f"{ocpus} OCPU / {mem} GB: out of host capacity")
+                    time.sleep(30)  # back-to-back launch calls are rate-limited (429)
                     continue
                 if e.status == 429:
                     print("Oracle rate limit; trying again next run")
