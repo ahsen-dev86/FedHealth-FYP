@@ -235,6 +235,31 @@ async function main() {
   const servingAfter = await call('GET', '/model-health/serving', { token: admin });
   check('the serving model is unchanged after the run', servingAfter.data.primary?.version === serving.data.primary?.version);
 
+  // 6c. reviewer login (supervisors): username + password only, time-limited
+  {
+    const { execFileSync } = require('child_process');
+    const name = `e2e-rv-${RUN}`;
+    const script = path.join(__dirname, 'create-reviewer-account.js');
+    execFileSync(process.execPath, [script, '--username', name, '--days', '1'], { stdio: 'ignore' });
+    const credFile = path.resolve(__dirname, '../../run-results', `reviewer-${name}.txt`);
+    const pw = fs.readFileSync(credFile, 'utf8').match(/Password:\s+(\S+)/)[1];
+    const rv = await call('POST', '/auth/login', { body: { email: name, password: pw } });
+    check('reviewer signs in with username + password, no MFA step', rv.status === 200 && !!rv.data.accessToken && rv.data.mfaExempt === true);
+    const rvMe = await call('GET', '/auth/me', { token: rv.data.accessToken });
+    check('reviewer account reaches every portal (administrator)', rvMe.status === 200 && rvMe.data.role === 'admin'
+      && rvMe.data.permissions.includes('nih:dashboard') && rvMe.data.permissions.includes('prediction:create') && !!rvMe.data.reviewerAccess);
+    const rvBad = await call('POST', '/auth/login', { body: { email: name, password: 'wrong-password-123' } });
+    check('reviewer with a wrong password is refused', rvBad.status === 401);
+    const demoLogin = await call('POST', '/auth/login', { body: { email: acct.doctor.email, password: acct.doctor.password } });
+    check('ordinary accounts still need their MFA code', demoLogin.status === 200 && !demoLogin.data.accessToken && demoLogin.data.mfaRequired === true);
+    execFileSync(process.execPath, [script, '--username', name, '--revoke'], { stdio: 'ignore' });
+    const rvExpired = await call('POST', '/auth/login', { body: { email: name, password: pw } });
+    const rvSession = await call('GET', '/auth/me', { token: rv.data.accessToken });
+    check('an expired reviewer can neither sign in nor keep using a session', rvExpired.status === 403 && rvSession.status === 403,
+      `${rvExpired.data.error} / ${rvSession.data.error}`);
+    fs.rmSync(credFile, { force: true });
+  }
+
   // 7. voice dictation
   const audioAt = process.argv.indexOf('--audio');
   if (audioAt > -1) {

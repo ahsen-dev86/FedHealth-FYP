@@ -23,7 +23,7 @@ const totp = require('./totp');
 const { registerSchema, loginSchema, codeSchema } = require('./validators');
 const { asyncHandler, HttpError } = require('../middleware/errors');
 const { logEvent } = require('../middleware/audit');
-const { lockout, requireProofApproval } = require('../config');
+const { lockout, requireProofApproval, allowReviewerLogin } = require('../config');
 const Labs = require('../models/labs');
 const proof = require('./proof');
 const { withTransaction } = require('../db/pool');
@@ -113,7 +113,7 @@ async function assertVerified(req, user) {
 // --- POST /auth/login -------------------------------------------------------
 const login = asyncHandler(async (req, res) => {
   const { email, password: pw } = loginSchema.parse(req.body);
-  const user = await Users.findByEmail(email);
+  const user = await Users.findByLogin(email);
 
   // Generic rejection to avoid revealing whether an email exists.
   const rejectInvalid = () => { throw new HttpError(401, 'Invalid credentials'); };
@@ -145,6 +145,26 @@ const login = asyncHandler(async (req, res) => {
   // An account that already enrolled MFA but whose proof is still unreviewed (or
   // was rejected) is told so now, instead of after typing a code.
   if (user.mfa_enabled) await assertVerified(req, user);
+
+  // Reviewer accounts (supervisors, evaluators): username + password only,
+  // time-limited, and each sign-in is audited separately.
+  if (user.mfa_exempt) {
+    if (!allowReviewerLogin) {
+      await auditLoginFail(req, user, 'reviewer_login_disabled');
+      throw new HttpError(403, 'Reviewer access is turned off on this server.');
+    }
+    if (!user.access_expires_at || new Date(user.access_expires_at) <= new Date()) {
+      await auditLoginFail(req, user, 'reviewer_access_expired');
+      throw new HttpError(403, 'This reviewer access has expired. Ask the project team for a new one.', 'ACCESS_EXPIRED');
+    }
+    if (user.status !== 'active') throw new HttpError(403, 'Account is not active');
+    await logEvent({
+      actorUserId: user.id, actorRole: user.role_name, action: 'LOGIN_SUCCESS_REVIEWER_NO_MFA',
+      ip: req.ip, userAgent: req.headers['user-agent'] || null,
+      metadata: { expiresAt: user.access_expires_at },
+    });
+    return res.json({ accessToken: tokens.signAccess(user), mfaExempt: true, expiresAt: user.access_expires_at });
+  }
 
   // Issue a pre-auth token only; the caller must clear MFA to get real access.
   const needsSetup = !user.mfa_enabled;
@@ -242,6 +262,7 @@ const me = asyncHandler(async (req, res) => {
     organization: u.organization,
     labId: u.lab_id,
     verificationStatus: u.verification_status,
+    reviewerAccess: u.mfa_exempt ? { expiresAt: u.access_expires_at } : null,
     permissions,
   });
 });

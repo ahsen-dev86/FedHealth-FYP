@@ -401,6 +401,13 @@ async function route(method, path, body) {
       e.code = rejected ? 'VERIFICATION_REJECTED' : 'PENDING_VERIFICATION';
       throw e;
     }
+    // Reviewer login (no MFA, time-limited), as created by scripts/create-reviewer-account.js.
+    if (!String(body.email).includes('@')) {
+      if (body.email !== 'supervisor') throw mockError(401, 'Invalid credentials');
+      session = { fullName: 'Project reviewer (no MFA, time-limited)', email: 'supervisor@reviewer.fedhealth.local', role: 'admin',
+        reviewerAccess: { expiresAt: new Date(Date.now() + 30 * 86400000).toISOString() } };
+      return { accessToken: 'demo-access-token', mfaExempt: true, expiresAt: session.reviewerAccess.expiresAt };
+    }
     const role = known?.role || roleFromEmail(body.email);
     session = { fullName: body.email.split('@')[0], email: body.email, role, ...(role === 'lab_tech' ? { labId: DEMO_LABS[0].id } : {}) };
     const existingSecret = loadSecret();

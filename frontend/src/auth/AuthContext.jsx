@@ -99,7 +99,9 @@ export function AuthProvider({ children }) {
     isAuthed: !!token && !!user,
     can: (perm) => !!user && user.permissions?.includes(perm),
     login, register, mfaSetup, mfaVerifySetup, mfaVerify, logout,
-  }), [token, user, loading, login, register, mfaSetup, mfaVerifySetup, mfaVerify, logout]);
+    // A time-limited reviewer account signs in with username + password only.
+    signInWithToken: saveToken,
+  }), [token, user, loading, login, register, mfaSetup, mfaVerifySetup, mfaVerify, logout, saveToken]);
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;
 }

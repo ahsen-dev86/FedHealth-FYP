@@ -53,7 +53,7 @@ const fmtSize = (n) => (n > 1048576 ? `${(n / 1048576).toFixed(1)} MB` : `${Math
 // Combined sign-in / registration form. Either flow ends the same way: navigate
 // to /mfa with a pre-auth token and whether MFA still needs to be set up.
 export default function LoginPage() {
-  const { login, register } = useAuth();
+  const { login, register, signInWithToken } = useAuth();
   const navigate = useNavigate();
   const [params] = useSearchParams();
   const presetRole = params.get('role');
@@ -99,6 +99,12 @@ export default function LoginPage() {
     try {
       if (mode === 'login') {
         const r = await login(form.email, form.password);
+        // Reviewer accounts (supervisors) are time-limited and skip the code step.
+        if (r.accessToken) {
+          signInWithToken(r.accessToken);
+          navigate('/app', { replace: true });
+          return;
+        }
         navigate('/mfa', { state: {
           preAuthToken: r.preAuthToken,
           mode: r.mfaSetupRequired ? 'setup' : 'verify',
@@ -179,9 +185,10 @@ export default function LoginPage() {
                 </div>
               )}
               <div className="space-y-1.5">
-                <Label htmlFor="email">Email</Label>
-                <Input id="email" type="email" value={form.email} onChange={setEmail} required
-                       autoComplete="email" inputMode="email" />
+                <Label htmlFor="email">{mode === 'login' ? 'Email or username' : 'Email'}</Label>
+                <Input id="email" type={mode === 'login' ? 'text' : 'email'} value={form.email} onChange={setEmail} required
+                       autoComplete={mode === 'login' ? 'username' : 'email'} autoCapitalize="none" spellCheck={false}
+                       inputMode={mode === 'login' ? 'text' : 'email'} />
               </div>
               <div className="space-y-1.5">
                 <Label htmlFor="password">Password</Label>

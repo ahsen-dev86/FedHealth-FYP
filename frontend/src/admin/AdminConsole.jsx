@@ -290,9 +290,15 @@ export default function AdminConsole() {
                       {a.verification_status}
                     </span>
                     {a.status === 'suspended' && <Badge variant="destructive">Suspended</Badge>}
+                    {a.mfa_exempt && (
+                      <span className="inline-flex rounded-full border border-warning/50 bg-warning/10 px-2 py-0.5 text-[11px] font-medium text-warning" data-testid="reviewer-badge"
+                            title="Reviewer account: username and password only, no MFA. Time-limited.">
+                        No MFA · {new Date(a.access_expires_at) > new Date() ? `expires ${new Date(a.access_expires_at).toLocaleDateString()}` : 'expired'}
+                      </span>
+                    )}
                   </div>
                   <div className="mt-0.5 truncate text-xs text-muted-foreground">
-                    {a.email}{a.organization ? ` · ${a.organization}` : ''}{a.lab_name ? ` · ${a.lab_name}` : ''} · joined {relativeTime(a.created_at)}
+                    {a.username ? `${a.username} · ` : ''}{a.email}{a.organization ? ` · ${a.organization}` : ''}{a.lab_name ? ` · ${a.lab_name}` : ''} · joined {relativeTime(a.created_at)}
                   </div>
                   {a.verification_status === 'rejected' && a.verification_note && (
                     <div className="mt-0.5 text-xs text-destructive">Rejected: {a.verification_note}</div>
@@ -305,7 +311,9 @@ export default function AdminConsole() {
                       <FileText /> {a.verification_status === 'pending' ? 'Review proof' : 'View proof'}
                     </Button>
                   ) : (
-                    <span className="self-center text-xs text-muted-foreground">No proof on file (created before proofs were required)</span>
+                    <span className="self-center text-xs text-muted-foreground">
+                      {a.mfa_exempt ? 'Reviewer account (created by the project team)' : a.role === 'admin' ? 'Administrator (no sign-up proof)' : 'No proof on file (created before proofs were required)'}
+                    </span>
                   )}
                   {a.role !== 'admin' && a.status !== 'pending' && (
                     a.status === 'suspended'

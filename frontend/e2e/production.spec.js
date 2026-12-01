@@ -259,3 +259,15 @@ test('Model Health live tab: a health official can watch but has no start button
   await expect(page.getByTestId('fl-controls')).toHaveCount(0);
   await expect(page.getByTestId('fl-start')).toHaveCount(0);
 });
+
+test('reviewer login: a supervisor signs in with a username and password only, and admins see it marked No MFA', async ({ page }) => {
+  await page.goto('/login');
+  await expect(page.getByText('Email or username')).toBeVisible();
+  await page.fill('#email', 'supervisor');
+  await page.fill('#password', 'any-mock-password');
+  await page.getByRole('button', { name: 'Sign in' }).click();
+  await expect(page.getByRole('heading', { name: 'Admin Console' })).toBeVisible();
+  await expect(page.locator('#mfa-code')).toHaveCount(0);
+  await page.getByTestId('filter-all').click();
+  await expect(page.getByTestId('account-row').filter({ hasText: 'supervisor' }).getByTestId('reviewer-badge')).toContainText('No MFA');
+});

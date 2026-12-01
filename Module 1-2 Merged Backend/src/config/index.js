@@ -93,6 +93,10 @@ module.exports = {
   // in production the list is required (comma-separated, e.g. https://fedhealth.example).
   corsOrigins: (process.env.CORS_ORIGINS || '').split(',').map((s) => s.trim()).filter(Boolean),
 
+  // Time-limited reviewer accounts that sign in without MFA (scripts/create-reviewer-account.js).
+  // ALLOW_REVIEWER_LOGIN=false blocks them on a server without deleting them.
+  allowReviewerLogin: (process.env.ALLOW_REVIEWER_LOGIN || 'true').toLowerCase() !== 'false',
+
   // Self-registered accounts stay locked until an admin approves their proof document.
   requireProofApproval: (process.env.REQUIRE_PROOF_APPROVAL || 'true').toLowerCase() !== 'false',
 
