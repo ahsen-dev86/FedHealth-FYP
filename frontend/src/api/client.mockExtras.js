@@ -106,6 +106,9 @@ const accounts = [
     verification_status: 'rejected', verification_note: 'The licence image is unreadable; upload a clearer scan.', verified_by_name: 'Demo Admin',
     created_at: ago(90), proof_doc_type: 'medical_license', proof_filename: 'photo.png', proof_uploaded_at: ago(90) },
 ];
+accounts.push({ id: 'acc-5', email: 'supervisor@reviewer.fedhealth.local', username: 'supervisor', full_name: 'Project reviewer (no MFA, time-limited)',
+  role: 'admin', organization: 'Project review', status: 'active', verification_status: 'approved', created_at: ago(2),
+  mfa_exempt: true, access_expires_at: new Date(Date.now() + 28 * 86400000).toISOString() });
 const dataset = new Map(); // record key -> { label, cbc, modelTop }
 let confirmations = 0;
 const predictions = new Map(); // prediction id -> { canonical, top }

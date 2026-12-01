@@ -22,3 +22,11 @@ node_modules/
 keys/
 **/private.json
 *token*.txt
+
+# Real patient data (e.g. the CITI Lab CBC export) never goes to GitHub.
+# Put such files in Dataset/CITI/ (or Dataset/private/); intake outputs go to run-results/.
+Dataset/CITI/
+Dataset/private/
+**/*[Cc][Ii][Tt][Ii]*.csv
+**/*[Cc][Ii][Tt][Ii]*.xls
+**/*[Cc][Ii][Tt][Ii]*.xlsx

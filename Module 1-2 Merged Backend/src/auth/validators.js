@@ -22,7 +22,11 @@ const registerSchema = z.object({
   message: 'Choose the lab you work at', path: ['labId'],
 });
 
-const loginSchema = z.object({ email, password });
+// Sign-in accepts an email, or the username of a reviewer account (013).
+const loginSchema = z.object({
+  email: z.string().trim().min(3, 'Enter your email or username').max(254),
+  password: z.string().min(1, 'Enter your password').max(128),
+});
 
 // A 6-digit TOTP code.
 const codeSchema = z.object({ code: z.string().regex(/^\d{6}$/, 'code must be 6 digits') });
