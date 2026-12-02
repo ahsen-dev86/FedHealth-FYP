@@ -1,12 +1,21 @@
 # Keep asking Oracle for a free ARM server in Mumbai until one is free, then
 # open an issue with its address and switch this workflow off.
-# See deploy/oracle/retry_launch.py. Disable by hand: Actions -> this workflow -> "..." -> Disable.
+# See deploy/oracle/retry_launch.py.
+#
+# GitHub's scheduler is unreliable for new or busy cron entries (this one never
+# fired), so each run tries every 5 minutes for about 5.5 hours and then starts
+# the next run itself. The schedule is only a backup. Stop it: Actions -> this
+# workflow -> "..." -> Disable workflow (and cancel the running job).
 name: Oracle capacity retry
 
 on:
   schedule:
-    - cron: "*/5 * * * *"
+    - cron: "17 */6 * * *"
   workflow_dispatch:
+    inputs:
+      minutes:
+        description: How long this run keeps trying (the next run uses the default)
+        default: "330"
 
 permissions:
   contents: read
@@ -20,7 +29,7 @@ concurrency:
 jobs:
   launch:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 355
     steps:
       - uses: actions/checkout@v4
         with:
@@ -37,7 +46,8 @@ jobs:
           OCI_KEY: ${{ secrets.OCI_KEY }}
           OCI_REGION: ap-mumbai-1
           SSH_PUBLIC_KEY: ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIERM0PJbGBLXuZ9ywdrloHKHbEOs2qcVE0LnvroVr7eE fedhealth-oracle
-        run: python deploy/oracle/retry_launch.py
+        MINUTES: ${{ inputs.minutes || '330' }}
+        run: python -u deploy/oracle/retry_launch.py --loop "$MINUTES"
       - if: steps.try.outputs.status == 'created' || steps.try.outputs.status == 'exists'
         env:
           GH_TOKEN: ${{ github.token }}
@@ -50,3 +60,8 @@ jobs:
               --body "The free ARM server was created ($SIZE) with public IP \`$IP\`. Next: run deploy/oracle/setup.sh on it. This retry workflow has switched itself off."
           fi
           gh workflow disable oracle-capacity-retry.yml --repo "$GITHUB_REPOSITORY"
+      # Still no capacity: hand over to a fresh run (GITHUB_TOKEN may start workflow_dispatch runs).
+      - if: steps.try.outputs.status == 'no_capacity'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh workflow run oracle-capacity-retry.yml --repo "$GITHUB_REPOSITORY" --ref main

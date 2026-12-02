@@ -11,6 +11,9 @@ must already exist (deploy/oracle/create-vm.sh made it). The logs of a public
 repository are public, so no Oracle IDs are printed.
 
 Writes to $GITHUB_OUTPUT: status=exists|created|no_capacity and ip=<public ip>.
+
+  python retry_launch.py                 # one attempt round
+  python retry_launch.py --loop 340      # keep trying every 5 minutes for 340 minutes
 """
 import os
 import sys
@@ -56,7 +59,7 @@ def main():
         ip = public_ip(compute, network, t, live[0].id)
         print(f"server already exists ({live[0].lifecycle_state}), public IP {ip or 'pending'}")
         output(status="exists", ip=ip)
-        return
+        return "exists"
 
     subnets = [s for s in network.list_subnets(t).data if s.display_name == "fedhealth-subnet"]
     if not subnets:
@@ -84,8 +87,7 @@ def main():
                     continue
                 if e.status == 429:
                     print("Oracle rate limit; trying again next run")
-                    output(status="no_capacity")
-                    return
+                    return "no_capacity"
                 raise
             print(f"launched {ocpus} OCPU / {mem} GB; waiting for it to start")
             for _ in range(40):
@@ -95,9 +97,26 @@ def main():
             ip = public_ip(compute, network, t, inst.id)
             print(f"RUNNING, public IP {ip}")
             output(status="created", ip=ip, size=f"{ocpus} OCPU / {mem} GB")
-            return
-    output(status="no_capacity")
+            return "created"
+    return "no_capacity"
 
 
 if __name__ == "__main__":
-    main()
+    minutes = int(sys.argv[sys.argv.index("--loop") + 1]) if "--loop" in sys.argv else 0
+    deadline = time.time() + minutes * 60
+    attempt = 0
+    while True:
+        attempt += 1
+        print(time.strftime("%H:%M UTC", time.gmtime()), f"attempt {attempt}", flush=True)
+        try:
+            status = main()
+        except oci.exceptions.ServiceError as e:
+            if not minutes:
+                raise
+            print(f"Oracle error {e.status} {e.code}; trying again later")
+            status = "no_capacity"
+        if status != "no_capacity" or time.time() + 300 > deadline:
+            break
+        time.sleep(300)
+    if status == "no_capacity":
+        output(status="no_capacity")
