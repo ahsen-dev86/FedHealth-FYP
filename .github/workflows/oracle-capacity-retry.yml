@@ -46,7 +46,7 @@ jobs:
           OCI_KEY: ${{ secrets.OCI_KEY }}
           OCI_REGION: ap-mumbai-1
           SSH_PUBLIC_KEY: ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIERM0PJbGBLXuZ9ywdrloHKHbEOs2qcVE0LnvroVr7eE fedhealth-oracle
-        MINUTES: ${{ inputs.minutes || '330' }}
+          MINUTES: ${{ inputs.minutes || '330' }}
         run: python -u deploy/oracle/retry_launch.py --loop "$MINUTES"
       - if: steps.try.outputs.status == 'created' || steps.try.outputs.status == 'exists'
         env:
