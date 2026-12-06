@@ -19,6 +19,8 @@ Final Year Project · Air University Islamabad
 | **Team** | Muhammad Ahsan (231586) · Muhammad Usman Iqbal (231580) · Muhammad Annas (231631) |
 | **Supervisor** | Sir Sagheer Ahmed |
 | **Co-supervisor** | Ms Nazish Yousaf |
+| **Live app** | <https://fedhealth.vercel.app> — how it is deployed: [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md) |
+| **Run it locally** | [docs/RUN_GUIDE.md](docs/RUN_GUIDE.md) |
 
 ---
 
