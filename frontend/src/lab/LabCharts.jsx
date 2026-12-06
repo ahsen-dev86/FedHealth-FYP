@@ -23,6 +23,7 @@ const ROUND_META = {
   aggregated: { label: 'Aggregated', cls: 'border-success/30 bg-success/10 text-success' },
   late: { label: 'Late', cls: 'border-warning/30 bg-warning/10 text-warning' },
   failed: { label: 'Failed', cls: 'border-destructive/30 bg-destructive/10 text-destructive' },
+  pending: { label: 'Waiting for other labs', cls: 'border-primary/30 bg-primary/10 text-primary' },
 };
 
 const SOURCE_LABELS = { lims: 'LIMS (lab system)', manual: 'Manual entry', ocr: 'OCR scan' };
@@ -34,20 +35,25 @@ const tooltipStyle = {
 
 const clock = (iso) => new Date(iso).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
 
-// 48 half-hour slots, oldest first: green = a heartbeat arrived in that slot.
+// 48 half-hour slots, oldest first: green = a heartbeat arrived in that slot, red = none,
+// grey (up: null) = before the node first checked in, so neither up nor down.
 export function HeartbeatStrip({ slots }) {
   const up = slots.filter((s) => s.up).length;
+  const known = slots.filter((s) => s.up !== null).length;
+  const label = (s) => (s.up === null ? 'node not connected yet' : s.up ? 'heartbeat received' : 'no heartbeat');
   return (
     <div data-testid="heartbeat-strip">
-      <div role="img" aria-label={`Heartbeat received in ${up} of ${slots.length} half-hour slots over the last 24 hours`}
+      <div role="img" aria-label={`Heartbeat received in ${up} of ${known} half-hour slots over the last 24 hours`}
            className="flex h-9 gap-px">
         {slots.map((s) => (
-          <div key={s.at} title={`${clock(s.at)} · ${s.up ? 'heartbeat received' : 'no heartbeat'}`}
-               className={`flex-1 rounded-[2px] ${s.up ? 'bg-success' : 'bg-destructive/70'}`} />
+          <div key={s.at} title={`${clock(s.at)} · ${label(s)}`}
+               className={`flex-1 rounded-[2px] ${s.up === null ? 'bg-muted' : s.up ? 'bg-success' : 'bg-destructive/70'}`} />
         ))}
       </div>
       <div className="mt-1.5 flex justify-between text-[11px] text-muted-foreground">
-        <span>24 h ago</span><span>{up} of {slots.length} slots up</span><span>now</span>
+        <span>24 h ago</span>
+        <span>{up} of {known} slots up{known < slots.length ? ' since the node connected' : ''}</span>
+        <span>now</span>
       </div>
     </div>
   );
@@ -118,7 +124,7 @@ export function RoundsTable({ rounds, totalRounds }) {
           <TableHead>Round</TableHead>
           <TableHead>Update sent</TableHead>
           <TableHead className="text-right">Local rows</TableHead>
-          <TableHead className="text-right">Encrypted payload</TableHead>
+          <TableHead className="text-right">Update sent</TableHead>
           <TableHead className="text-right">Duration</TableHead>
           <TableHead>Result</TableHead>
         </TableRow>
@@ -127,12 +133,14 @@ export function RoundsTable({ rounds, totalRounds }) {
         {rounds.map((r) => {
           const meta = ROUND_META[r.status] || ROUND_META.aggregated;
           return (
-            <TableRow key={r.round}>
-              <TableCell className="font-mono font-medium text-foreground">{r.round}<span className="text-muted-foreground"> / {totalRounds}</span></TableCell>
+            <TableRow key={`${r.run_id || ''}-${r.round}`}>
+              <TableCell className="font-mono font-medium text-foreground">{r.round}<span className="text-muted-foreground"> / {r.total_rounds ?? totalRounds}</span></TableCell>
               <TableCell className="text-muted-foreground" title={new Date(r.sent_at).toLocaleString()}>{relativeTime(r.sent_at)}</TableCell>
               <TableCell className="text-right font-mono tabular-nums">{r.samples.toLocaleString()}</TableCell>
-              <TableCell className="text-right font-mono tabular-nums">{r.payload_kb.toLocaleString()} KB</TableCell>
-              <TableCell className="text-right font-mono tabular-nums">{r.duration_s} s</TableCell>
+              <TableCell className="text-right font-mono tabular-nums">
+                {r.payload_kb.toLocaleString()} KB{r.encrypted === false ? <span className="ml-1 font-sans text-xs text-muted-foreground">(plaintext)</span> : r.encrypted ? <span className="ml-1 font-sans text-xs text-muted-foreground">(encrypted)</span> : null}
+              </TableCell>
+              <TableCell className="text-right font-mono tabular-nums">{r.duration_s < 1 ? '<1' : r.duration_s} s</TableCell>
               <TableCell><Badge variant="outline" className={meta.cls}>{meta.label}</Badge></TableCell>
             </TableRow>
           );

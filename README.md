@@ -129,6 +129,9 @@ Brings up the entire system with a single command. Orchestrates a PostGIS databa
 ### [Module 10 — Documentation](Module%2010%20Documentation)
 The documentation set: this top-level README, the per-folder READMEs, and the detailed technical explanation document. For a Final Year Project, the ability to explain and defend every decision is as important as the code.
 
+### [Module 11 — Lab Node](Module%2011%20Lab%20Node) (what a lab runs)
+A small Docker container that a lab runs next to its own data. It holds none of the central code or other labs' data. The lab engineer creates a node key on the **Lab Node** page; the node then sends heartbeats, a data-quality summary of the lab's CSV files and events (aggregates only; the API refuses anything else), and the page switches from sample data to **Live**. When an administrator starts a run on AI Model Health > **Federated training (lab nodes)**, each lab's node trains the shared network on its own rows and sends back only its update, in plaintext or **Paillier-encrypted** (the server adds ciphertexts and cannot decrypt them; the labs hold the private key). Nodes talk to FedHealth over HTTPS. `tools/make-lab-kit.ps1` builds the zip you hand a lab.
+
 ---
 
 ## Getting started

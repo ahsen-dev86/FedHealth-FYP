@@ -1,151 +1,175 @@
-# Historical full-stack assembly template; full Module 9 integration is separate.
-# For the current four-class Module 4 paths use ../Module 4 FL/compose.yml.
-# Inference now requires verified artifacts; there is no automatic training fallback.
-# docker-compose.yml — the whole FedHealth stack in one command.
+# FedHealth full stack in Docker (mirrors tools/run-local.ps1 and deploy/oracle/setup.sh).
 #
-#   Core app (DB + inference + backend + frontend):
-#       docker compose up --build
-#       -> Frontend  http://localhost:8080
-#          Backend   http://localhost:4000
-#          Inference http://localhost:8000
+#   cd "Module 9 Docker Compose"
+#   copy .env.example .env      # then replace every change_me value (see README.md)
+#   docker compose up -d --build
+#     -> website   http://localhost:8080   (nginx; /api is proxied to the backend)
+#        backend   http://localhost:4000   (bound to 127.0.0.1)
+#        database  localhost:5433          (5432 is left free for a local PostgreSQL)
+#   Demo accounts: ../run-results/demo-accounts.txt
 #
-#   Optional federation demo (Flower server + 3 lab clients, plaintext FedAvg):
-#       docker compose --profile federation up --build
-#       (This is a batch job: it trains for FL_ROUNDS then the containers exit.
-#        The Paillier/blind-server variant runs via `python fl/run_simulation_paillier.py`
-#        — orchestrating key distribution across N containers is more than the
-#        demo needs, so it's kept as the single-command simulation. Flagged.)
+#   Optional Whisper speech-to-text for symptom dictation (about 1 GB more):
+#   docker compose --profile speech up -d --build
 #
-# Copy .env.example -> .env and set at least JWT_SECRET before anything real.
+# The standalone Flower federation (server + 3 lab containers) is Module 4 FL/compose.yml.
 
 name: fedhealth
 
+x-backend-env: &backend-env
+  PGHOST: db
+  PGPORT: "5432"
+  PGDATABASE: fedhealth
+  PGUSER: fedhealth_app
+  PGPASSWORD: ${APP_DB_PASSWORD:?set APP_DB_PASSWORD in .env}
+  PG_POOL_MAX: "10"
+  PG_SUPERUSER: postgres
+  PG_SUPERUSER_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
+  JWT_SECRET: ${JWT_SECRET:?set JWT_SECRET in .env}
+  JWT_ISSUER: fedhealth
+  JWT_ACCESS_TTL: 2h
+  JWT_PREAUTH_TTL: 5m
+  BCRYPT_ROUNDS: "12"
+  TOTP_ISSUER: FedHealth
+  TOTP_WINDOW: "1"
+  LOGIN_LOCK_THRESHOLD: "5"
+  LOGIN_LOCK_MINUTES: "15"
+  PATIENT_REF_HMAC_KEY: ${PATIENT_REF_HMAC_KEY:?set PATIENT_REF_HMAC_KEY in .env}
+  TRUST_PROXY: "1"
+  INFERENCE_URL: http://inference:8000
+  INFERENCE_TIMEOUT_MS: "20000"
+  INFERENCE_API_KEY: ${INFERENCE_API_KEY:?set INFERENCE_API_KEY in .env}
+  INFERENCE_FALLBACK_URL: http://inference-backup:8001
+  INFERENCE_BREAKER_MS: "15000"
+  SPEECH_URL: http://speech:8002
+  SPEECH_TIMEOUT_MS: "120000"
+  ALERT_CLUSTER_WINDOW_DAYS: "7"
+  ALERT_CLUSTER_MIN_CASES: "3"
+  FEDERATION_DEMO: ${FEDERATION_DEMO:-on}
+  REQUIRE_PROOF_APPROVAL: "true"
+  CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:8080,http://127.0.0.1:8080,https://localhost:8443,https://127.0.0.1:8443}
+  RATE_LIMIT_MAX: "600"
+  AUTH_RATE_LIMIT_MAX: "30"
+  OCR_LANG: eng
+
+x-model-dirs:
+  primary: &primary-model /app/FYP_model_data_drive/FYP/four_class/four_class_v1/seed42/centralized/model
+  backup: &backup-model /app/FYP_model_data_drive/FYP/four_class/four_class_v1/seed52/centralized/model
+
 services:
-  # --- PostGIS database. schema/seed/migration auto-run on first init. --------
+  # --- PostgreSQL 18 + PostGIS (same major versions as the local and Oracle setups).
   db:
-    image: postgis/postgis:16-3.4
+    image: postgis/postgis:18-3.6
+    restart: unless-stopped
     environment:
-      POSTGRES_DB: ${POSTGRES_DB:-fedhealth}
-      POSTGRES_USER: ${POSTGRES_USER:-postgres}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-postgres}
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
     volumes:
-      - db-data:/var/lib/postgresql/data
-      # Ordered init scripts (schema -> seed -> migration).
-      - ./db/schema.sql:/docker-entrypoint-initdb.d/01_schema.sql:ro
-      - ./db/seed/seed.sql:/docker-entrypoint-initdb.d/02_seed.sql:ro
-      - ./db/migrations/002_add_rule_flags_symptoms.sql:/docker-entrypoint-initdb.d/03_migration.sql:ro
+      - db-data:/var/lib/postgresql
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-postgres} -d ${POSTGRES_DB:-fedhealth}"]
+      test: ["CMD-SHELL", "pg_isready -U postgres"]
       interval: 5s
       timeout: 5s
-      retries: 12
+      retries: 20
     ports:
-      - "5432:5432"
+      - "127.0.0.1:${DB_PORT:-5433}:5432"
 
-  # --- Python inference microservice (fallback/rules until Colab artifacts). --
-  inference:
-    build:
-      context: .
-      dockerfile: ml/inference_service/Dockerfile
-    environment:
-      MODELS_DIR: /models
-      PORT: "8000"
+  # --- Migrations, model registry, FL history, demo accounts. Runs once per `up`.
+  setup:
+    build: &backend-build
+      context: ..
+      dockerfile: Module 9 Docker Compose/Dockerfile
+      target: backend
+    image: fedhealth-backend:local
+    environment: *backend-env
+    command: ["node", "/app/docker/setup.js"]
     volumes:
-      # Drop your Colab-trained artifacts here to activate the real model:
-      #   ./models/cbc_multiclass/{preprocessor.joblib,ann.keras,xgb.json,meta.json,manifest.json}
-      - ./models:/models:ro
-    healthcheck:
-      test: ["CMD", "python", "-c", "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://localhost:8000/health').status==200 else 1)"]
-      interval: 10s
-      timeout: 5s
-      retries: 6
-    ports:
-      - "8000:8000"
-
-  # --- Express API (auth, RBAC, audit, domain routes). Tesseract baked in. ----
-  backend:
-    build:
-      context: ./backend
-    environment:
-      NODE_ENV: production
-      PORT: "4000"
-      PGHOST: db
-      PGPORT: "5432"
-      PGUSER: ${APP_DB_USER:-fedhealth_app}
-      PGPASSWORD: ${APP_DB_PASSWORD:-change_me_in_prod}
-      PGDATABASE: ${POSTGRES_DB:-fedhealth}
-      JWT_SECRET: ${JWT_SECRET:-dev-insecure-secret-change-me}
-      INFERENCE_URL: http://inference:8000
+      - ../run-results:/app/run-results
     depends_on:
       db:
         condition: service_healthy
+    restart: "no"
+
+  # --- Inference: seed-42 model, with seed-52 loaded in process as backup.
+  inference:
+    build: &ml-build
+      context: ..
+      dockerfile: Module 9 Docker Compose/Dockerfile
+      target: ml
+    image: fedhealth-ml:local
+    restart: unless-stopped
+    environment:
+      PORT: "8000"
+      FEDHEALTH_REPLICA_ROLE: primary
+      FEDHEALTH_MODEL_DIR: *primary-model
+      FEDHEALTH_BACKUP_MODEL_DIR: *backup-model
+      INFERENCE_API_KEY: ${INFERENCE_API_KEY}
+
+  # --- Backup replica (seed 52) so a dead primary process does not stop predictions.
+  inference-backup:
+    build: *ml-build
+    image: fedhealth-ml:local
+    restart: unless-stopped
+    environment:
+      PORT: "8001"
+      FEDHEALTH_REPLICA_ROLE: backup
+      FEDHEALTH_MODEL_DIR: *backup-model
+      INFERENCE_API_KEY: ${INFERENCE_API_KEY}
+    depends_on:
       inference:
         condition: service_started
-    ports:
-      - "4000:4000"
 
-  # --- React SPA served by nginx, proxying /api -> backend. -------------------
+  # --- Express API (auth, RBAC, MFA, audit, domain routes, OCR, FL demo).
+  backend:
+    build: *backend-build
+    image: fedhealth-backend:local
+    restart: unless-stopped
+    environment: *backend-env
+    volumes:
+      - ../run-results:/app/run-results
+    depends_on:
+      setup:
+        condition: service_completed_successfully
+      inference:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:${BACKEND_PORT:-4000}:4000"
+
+  # --- Website (React build behind nginx).
   frontend:
     build:
-      context: ./frontend
+      context: ..
+      dockerfile: Module 9 Docker Compose/Dockerfile
+      target: frontend
+    image: fedhealth-frontend:local
+    restart: unless-stopped
     depends_on:
       backend:
-        condition: service_started
+        condition: service_healthy
+    environment:
+      # Extra names/IPs for the generated HTTPS certificate (e.g. fedhealth.example.org,203.0.113.7).
+      TLS_HOSTNAMES: ${TLS_HOSTNAMES:-}
+    volumes:
+      # HTTPS certificate. Generated on first start (ca.crt is what labs' nodes trust);
+      # or put your own server.crt and server.key here.
+      - ./certs:/etc/nginx/certs
     ports:
-      - "8080:80"
+      - "${WEB_PORT:-8080}:80"
+      - "${WEB_TLS_PORT:-8443}:443"
 
-  # ======================= Federation demo (profile) =========================
-  fl-server:
+  # --- Optional: Whisper speech-to-text (profile "speech").
+  speech:
     build:
-      context: .
-      dockerfile: fl/server/Dockerfile
+      context: ..
+      dockerfile: Module 9 Docker Compose/Dockerfile
+      target: speech
+    image: fedhealth-speech:local
+    restart: unless-stopped
+    profiles: ["speech"]
     environment:
-      FL_BIND: 0.0.0.0:8080
-      FL_ROUNDS: ${FL_ROUNDS:-5}
-      FL_LABS: ${FL_LABS:-3}
-    profiles: ["federation"]
-
-  fl-client-1:
-    build:
-      context: .
-      dockerfile: fl/client/Dockerfile
-    environment:
-      FL_SERVER: fl-server:8080
-      LAB_ID: lab-00
-      SHARD_CSV: ""            # empty -> derive partition on the fly
-      PARTITION_ID: "0"
-      NUM_PARTITIONS: "3"
-      PARTITION_MODE: non_iid
-    depends_on: [fl-server]
-    profiles: ["federation"]
-
-  fl-client-2:
-    build:
-      context: .
-      dockerfile: fl/client/Dockerfile
-    environment:
-      FL_SERVER: fl-server:8080
-      LAB_ID: lab-01
-      SHARD_CSV: ""
-      PARTITION_ID: "1"
-      NUM_PARTITIONS: "3"
-      PARTITION_MODE: non_iid
-    depends_on: [fl-server]
-    profiles: ["federation"]
-
-  fl-client-3:
-    build:
-      context: .
-      dockerfile: fl/client/Dockerfile
-    environment:
-      FL_SERVER: fl-server:8080
-      LAB_ID: lab-02
-      SHARD_CSV: ""
-      PARTITION_ID: "2"
-      NUM_PARTITIONS: "3"
-      PARTITION_MODE: non_iid
-    depends_on: [fl-server]
-    profiles: ["federation"]
+      INFERENCE_API_KEY: ${INFERENCE_API_KEY}
+    volumes:
+      - speech-cache:/cache
 
 volumes:
   db-data:
+  speech-cache:

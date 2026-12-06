@@ -1,0 +1,35 @@
+# FedHealth lab node: what a lab runs next to its data.
+#
+#   1. On FedHealth, open Lab Node and click "Create node key".
+#   2. copy .env.example .env, and paste the two lines the page shows.
+#   3. Put the lab's CSV or Excel files in ./data (or set LAB_DATA_DIR in .env).
+#   4. docker compose up -d
+# The Lab Node page then shows this node live. Stop with: docker compose down
+
+name: fedhealth-lab-node
+
+services:
+  node:
+    build:
+      context: ..
+      dockerfile: Module 11 Lab Node/Dockerfile
+    image: ${NODE_IMAGE:-fedhealth-lab-node:local}
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      DATA_DIR: /data
+    volumes:
+      # The lab's data stays on this machine; the node only reads it.
+      - ${LAB_DATA_DIR:-./data}:/data:ro
+      # Paillier private key (private.json) for encrypted runs, and the CA certificate
+      # of a FedHealth server with a self-signed HTTPS certificate (ca.crt). Optional.
+      - ${LAB_KEYS_DIR:-./keys}:/keys:ro
+    # Lets a node on the same PC as a test FedHealth reach it at host.docker.internal.
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true

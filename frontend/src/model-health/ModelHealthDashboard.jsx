@@ -23,6 +23,7 @@ import TrainingDataCharts from './TrainingDataCharts';
 import DataIntakeCharts from './DataIntakeCharts';
 import ModelServingCard from './ModelServingCard';
 import LiveFederation from './LiveFederation';
+import NodeFederation, { NodesTable } from './NodeFederation';
 import { useSearchParams } from 'react-router-dom';
 
 const SPANS = [
@@ -47,12 +48,12 @@ function StatCard({ icon: Icon, label, value, sub, testId }) {
   );
 }
 
-const TABS = [['overview', 'Overview'], ['live', 'Federated training (demo)']];
+const TABS = [['overview', 'Overview'], ['nodes', 'Federated training (lab nodes)'], ['live', 'Federated training (demo)']];
 
 export default function ModelHealthDashboard() {
   // The tab lives in the URL (?tab=live) so it survives a reload and can be linked to.
   const [params, setParams] = useSearchParams();
-  const tab = params.get('tab') === 'live' ? 'live' : 'overview';
+  const tab = TABS.some(([key]) => key === params.get('tab')) ? params.get('tab') : 'overview';
   const [summary, setSummary] = useState(null);
   const [runs, setRuns] = useState(null);
   const [runId, setRunId] = useState(null);
@@ -62,6 +63,7 @@ export default function ModelHealthDashboard() {
   const [trainingData, setTrainingData] = useState(null);
   const [encryption, setEncryption] = useState(null);
   const [intake, setIntake] = useState(null);
+  const [labNodes, setLabNodes] = useState(null);
   const [days, setDays] = useState('30');
   const [err, setErr] = useState('');
 
@@ -75,6 +77,7 @@ export default function ModelHealthDashboard() {
     api.get('/model-health/node-contribution').then(setContribution).catch(() => setContribution([]));
     api.get('/model-health/training-data').then(setTrainingData).catch(() => setTrainingData(null));
     api.get('/model-health/encryption').then(setEncryption).catch(() => setEncryption({}));
+    api.get('/model-health/node-federation').then((o) => setLabNodes(o.nodes)).catch(() => setLabNodes([]));
   }, []);
 
   // Reload the accuracy-history chart whenever a different federated run is selected.
@@ -115,7 +118,7 @@ export default function ModelHealthDashboard() {
         ))}
       </div>
 
-      {tab === 'live' ? <LiveFederation /> : (<>
+      {tab === 'live' ? <LiveFederation /> : tab === 'nodes' ? <NodeFederation /> : (<>
 
       <div className="mb-5 grid grid-cols-2 gap-3.5 lg:grid-cols-5">
         <StatCard icon={Gauge} label="Test accuracy (hybrid)" testId="stat-accuracy"
@@ -177,7 +180,10 @@ export default function ModelHealthDashboard() {
 
       <Card className="mt-5">
         <CardHeader><CardTitle>Live node status</CardTitle></CardHeader>
-        <CardContent><SampleNodeStatus /></CardContent>
+        <CardContent>
+          {/* Real lab nodes once any has connected; until then the labelled sample. */}
+          {labNodes?.length ? <NodesTable nodes={labNodes} selected={[]} onToggle={() => {}} canRun={false} /> : <SampleNodeStatus />}
+        </CardContent>
       </Card>
 
       <Card className="mt-5">

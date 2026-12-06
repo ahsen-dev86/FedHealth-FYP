@@ -1,0 +1,5 @@
+# Lab node: local training (NumPy port of the Module 3 ANN) and Paillier (Module 5).
+numpy==2.2.6
+phe==1.5.0
+gmpy2==2.3.1  # makes Paillier about 6x faster
+openpyxl==3.1.5  # reads .xlsx data files

@@ -77,6 +77,8 @@ module.exports = {
     root: REPO_ROOT,
     python: process.env.FEDERATION_PYTHON || (fs.existsSync(venvPython) ? venvPython : 'python3'),
     script: path.join(REPO_ROOT, 'Module 4 FL', 'live_federation.py'),
+    // Server-side steps of training across real lab nodes (services/nodeFederation.js).
+    networkScript: path.join(REPO_ROOT, 'Module 4 FL', 'network_federation.py'),
     // The verified centralized bundle: shared preprocessor + round-zero network.
     modelDir: process.env.FEDERATION_MODEL_DIR
       || path.join(REPO_ROOT, 'FYP_model_data_drive/FYP/four_class/four_class_v1/seed42/centralized/model'),

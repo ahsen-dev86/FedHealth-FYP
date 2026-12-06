@@ -37,6 +37,16 @@ hash. It cannot check that weights are finite or plausible, so **it cannot detec
 poisoned but well-formed update** (plaintext Module 4 can). Labs check finiteness after
 decrypting.
 
+## Across real lab nodes
+
+`paillier_utils.py` is also what the Module 11 lab nodes and the FedHealth server use for
+encrypted runs over the network: each node encrypts its trained weights with the public key; the
+server (`Module 4 FL/network_federation.py aggregate`) computes `E(sum n_i * w_i)` with
+`homomorphic_weighted_sum` and never decrypts; the nodes decrypt the sum and divide by N. Keys:
+`tools/make-federation-keys.ps1` runs `keygen.py`; `public.json` goes to FedHealth (it refuses
+`private.json`), `private.json` to every lab's node. Measured with 2048-bit keys: about 51 s for a
+node to encrypt the 2,916 weights; 3.6 MB per update.
+
 ## Cost
 
 Per lab per round, 2,916 encryptions plus 2,916 decryptions, plus the aggregator's

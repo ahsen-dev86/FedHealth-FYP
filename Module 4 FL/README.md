@@ -73,6 +73,19 @@ lab's own CSV; the coordinator receives only the plan and validation CSV. For TL
 provide certificates and replace the insecure flag with the documented TLS options.
 Check `docs/VERIFICATION.md` before claiming a Docker build was executed.
 
+## Across real lab nodes (Module 11)
+
+The same FedAvg runs across labs' own machines through the FedHealth API instead of Flower:
+an administrator starts a run on AI Model Health > Federated training (lab nodes), and each lab's
+node (`Module 11 Lab Node`) trains on its own rows each round.
+
+- `numpy_ann.py`: the Module 3 network in NumPy (same layers, Keras weight layout, L2, dropout,
+  Adam), so the lab node needs no TensorFlow. `tests/test_node_federation.py` checks its outputs
+  match Keras and that training learns.
+- `network_federation.py`: the server's steps, called by the backend (`init`: starting weights and
+  the shared preprocessor's statistics; `aggregate`: `aggregation.aggregate_updates` FedAvg with its
+  integrity checks plus held-out validation, or the Module 5 blind Paillier sum).
+
 ## Final reporting
 
 Review validation first, freeze all configurations, then:

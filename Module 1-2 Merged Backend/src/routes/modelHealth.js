@@ -17,6 +17,7 @@ const Inference = require('../services/inferenceClient');
 const { query } = require('../db/pool');
 const { contract } = require('../contract');
 const Federation = require('../services/federationRunner');
+const NodeFederation = require('../services/nodeFederation');
 const { auditAction } = require('../middleware/audit');
 const { HttpError, uuidParam } = require('../middleware/errors');
 
@@ -132,6 +133,32 @@ router.post('/federation/runs/:runId/stop', requireAuth,
   requirePermission('model:register'),
   asHttp(async (req, res) => {
     res.json(Federation.stop(req.params.runId));
+  }));
+
+// --- Federated training across real lab nodes (services/nodeFederation.js) ----
+// Viewing: the dashboard tier. Starting/stopping: administrators (model:register).
+router.get('/node-federation', ...gate, asHttp(async (req, res) => {
+  res.json(await NodeFederation.overview());
+}));
+
+router.get('/node-federation/runs/:runId', ...gate, asHttp(async (req, res) => {
+  res.json(await NodeFederation.runDetail(req.params.runId));
+}));
+
+router.post('/node-federation/runs', requireAuth,
+  auditAction('FEDERATION_NODES_START', (req, res) => ({ type: 'fl_node_run', id: res.locals.runId })),
+  requirePermission('model:register'),
+  asHttp(async (req, res) => {
+    const run = await NodeFederation.start(req.body, req.user);
+    res.locals.runId = run.id;
+    res.status(201).json(run);
+  }));
+
+router.post('/node-federation/runs/:runId/stop', requireAuth,
+  auditAction('FEDERATION_NODES_STOP', (req) => ({ type: 'fl_node_run', id: req.params.runId })),
+  requirePermission('model:register'),
+  asHttp(async (req, res) => {
+    res.json(await NodeFederation.stop(req.params.runId));
   }));
 
 router.get('/limitations', ...gate, asyncHandler(async (req, res) => {
