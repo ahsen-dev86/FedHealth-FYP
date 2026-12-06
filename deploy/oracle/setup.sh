@@ -245,3 +245,6 @@ echo
 echo "API:      https://$API_HOST   (set VITE_API_URL to this on Vercel)"
 echo "Website:  $WEB_ORIGIN"
 echo "Logs:     journalctl -u fedhealth-backend -f   (also -inference, -inference-backup, -speech)"
+
+log "Daily database backups"
+bash "$APP/deploy/oracle/install-backups.sh"
