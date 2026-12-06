@@ -9,6 +9,7 @@ const { createApp } = require('./app');
 const { port } = require('./config');
 const Inference = require('./services/inferenceClient');
 const { contract } = require('./contract');
+const NodeFederation = require('./services/nodeFederation');
 
 const app = createApp();
 
@@ -43,4 +44,6 @@ process.on('uncaughtException', (err) => {
 app.listen(port, () => {
   console.log(`[fedhealth] backend API listening on http://localhost:${port}`);
   checkInferenceContract();
+  // Federated runs across lab nodes: time out stalled rounds, resume an interrupted aggregation.
+  NodeFederation.startSweeper();
 });

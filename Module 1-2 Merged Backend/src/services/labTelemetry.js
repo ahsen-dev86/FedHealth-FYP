@@ -203,4 +203,130 @@ function sampleLabTelemetry(lab, { now = Date.now(), simulate } = {}) {
   return { source: 'sample', generated_at: iso(now), simulated_state: STATES.includes(simulate) ? simulate : null, node, data, federation, events };
 }
 
-module.exports = { sampleLabTelemetry, STATES };
+// ---------------------------------------------------------------------------
+// LIVE telemetry: the same shape, built from what the lab's node reported
+// (models/labNodes.js dashboardInputs) plus the reports the lab sent in.
+//   node        heartbeats (30-minute slots) and the node's latest heartbeat details
+//   data        lab_reports for this lab (counts, sources, model's top class), with
+//               `quality` from the node's latest local-data validation summary
+//   federation  local training rows from that summary, and the rounds this lab's
+//               node took part in (services/nodeFederation.js labFederation)
+//   events      the node's and the server's activity log for this lab
+// ---------------------------------------------------------------------------
+const ONLINE_MS = 2 * MIN;     // heartbeats come every 30 s; two minutes of silence is not yet a problem
+const DEGRADED_MS = 15 * MIN;  // beyond this the node is offline
+const SLOT = 30 * MIN;
+
+function nodeState(lastHeartbeatMs, now) {
+  const since = now - lastHeartbeatMs;
+  return since <= ONLINE_MS ? 'online' : since <= DEGRADED_MS ? 'degraded' : 'offline';
+}
+
+/**
+ * @param {object} inputs  from LabNodes.dashboardInputs(labId); `status` must be present
+ * @param {object} [opts]
+ * @param {number} [opts.now] epoch ms (injectable for tests)
+ */
+function liveLabTelemetry(inputs, { now = Date.now() } = {}) {
+  const { status, slots = [], summary, events = [], reports = [], conditions = [] } = inputs;
+  const lastBeat = new Date(status.last_heartbeat_at).getTime();
+  const state = nodeState(lastBeat, now);
+
+  // --- node ---------------------------------------------------------------
+  const beatSlots = new Set(slots.map((s) => new Date(s.slot_start).getTime()));
+  const currentSlot = Math.floor(now / SLOT) * SLOT;
+  const firstSeen = new Date(status.first_seen_at).getTime();
+  const firstSlot = Math.floor(firstSeen / SLOT) * SLOT;
+  // up: true/false, or null for slots before the node first checked in (not "down": it did not exist yet).
+  const heartbeats_24h = Array.from({ length: 48 }, (_, i) => {
+    const at = currentSlot - (47 - i) * SLOT;
+    return { at: iso(at), up: at < firstSlot ? null : beatSlots.has(at) };
+  });
+  // Uptime over the last 30 days, counted from the node's first check-in if that is later.
+  const windowStart = Math.max(firstSlot, currentSlot - 30 * DAY + SLOT);
+  const slotsInWindow = Math.max(1, Math.round((currentSlot - windowStart) / SLOT) + 1);
+  const upInWindow = [...beatSlots].filter((t) => t >= windowStart && t <= currentSlot).length;
+  const enc = status.encryption || {};
+  const node = {
+    status: state,
+    last_heartbeat_at: iso(lastBeat),
+    started_at: iso(status.node_started_at ? new Date(status.node_started_at).getTime() : firstSeen),
+    uptime_30d_pct: +Math.min(100, (100 * upInWindow) / slotsInWindow).toFixed(1),
+    client_version: status.client_version || 'unknown',
+    container_state: state === 'offline' ? 'unreachable' : 'running',
+    encryption: {
+      scheme: enc.scheme || 'none',
+      key_bits: enc.key_bits ?? null,
+      key_loaded: !!enc.key_loaded,
+      key_id: enc.key_id || null,
+      transport: status.transport === 'TLS' ? 'TLS' : 'HTTP (not encrypted)',
+    },
+    heartbeats_24h,
+  };
+
+  // --- data: reports this lab sent into FedHealth -------------------------
+  const today = iso(now).slice(0, 10);
+  const days = Array.from({ length: 30 }, (_, i) => iso(now - (29 - i) * DAY).slice(0, 10));
+  const inWindow = new Set(days);
+  const perDay = new Map(days.map((d) => [d, 0]));
+  const perSource = new Map([['lims', 0], ['manual', 0], ['ocr', 0]]);
+  let total = 0;
+  let lastReport = null;
+  for (const r of reports) {
+    total += r.n;
+    if (!lastReport || new Date(r.last_at) > new Date(lastReport)) lastReport = r.last_at;
+    if (!inWindow.has(r.day)) continue;
+    perDay.set(r.day, perDay.get(r.day) + r.n);
+    perSource.set(r.source, (perSource.get(r.source) || 0) + r.n);
+  }
+  const by_day = days.map((day) => ({ day, count: perDay.get(day) }));
+  const reports30 = by_day.reduce((s, d) => s + d.count, 0);
+  const condCount = new Map(conditions.map((c) => [c.condition, c.n]));
+
+  const s = summary?.summary || null;
+  const rowsTotal = s?.rows_total || 0;
+  const data = {
+    reports_total: total,
+    reports_24h: perDay.get(today) || 0,
+    reports_7d: by_day.slice(23).reduce((a, d) => a + d.count, 0),
+    reports_30d: reports30,
+    last_report_at: lastReport ? iso(new Date(lastReport).getTime()) : null,
+    by_day,
+    by_source: [...perSource].map(([source, count]) => ({ source, count })),
+    by_condition: CLASSES.map((condition) => ({ condition, count: condCount.get(condition) || 0 })),
+    // Validation of the node's local data (the rows it will train on), not of the reports above.
+    quality: {
+      accepted_pct: rowsTotal ? +((100 * (s.rows_accepted || 0)) / rowsTotal).toFixed(1) : 100,
+      flagged: (s?.flagged || []).map((f) => ({ reason: f.reason, count: f.count })),
+      rows_total: rowsTotal,
+      checked_at: summary ? iso(new Date(summary.received_at).getTime()) : null,
+    },
+  };
+
+  // --- federation: this lab's part in federated runs across lab nodes ------
+  const fed = inputs.federation || { active: null, rounds_participated: 0, recent_rounds: [] };
+  const lastSent = fed.recent_rounds[0] || null;
+  const federation = {
+    current_round: fed.active?.current_round ?? lastSent?.round ?? 0,
+    total_rounds: fed.active?.total_rounds ?? 0,
+    active: !!fed.active,
+    encryption: fed.active?.encryption ?? null,
+    rounds_participated: fed.rounds_participated,
+    last_round_sent: lastSent?.round ?? null,
+    last_update_sent_at: lastSent ? iso(new Date(lastSent.sent_at).getTime()) : null,
+    local_train_rows: s?.rows_accepted || 0,
+    local_by_label: CLASSES.map((condition) => ({
+      condition, count: (s?.by_label || []).find((l) => l.condition === condition)?.count || 0,
+    })),
+    recent_rounds: fed.recent_rounds.map((r) => ({ ...r, sent_at: iso(new Date(r.sent_at).getTime()) })),
+  };
+
+  const eventList = events.map((e) => ({ at: iso(new Date(e.at).getTime()), level: e.level, message: e.message }));
+  if (state === 'offline') {
+    eventList.unshift({ at: iso(lastBeat + DEGRADED_MS), level: 'error', message: 'Node marked offline: no heartbeat for over 15 minutes' });
+  }
+
+  return { source: 'live', generated_at: iso(now), simulated_state: null, node, data, federation, events: eventList };
+}
+
+module.exports = { sampleLabTelemetry, liveLabTelemetry, nodeState, STATES };

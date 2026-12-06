@@ -1,0 +1,30 @@
+# Build context for the Docker images is the repository root (Module 9 and
+# Module 4 FL Dockerfiles). Keep secrets, local environments and bulky files out.
+.git
+.github
+.claude
+**/.env
+**/.env.local
+**/node_modules
+.venv
+.venv-*
+**/__pycache__
+**/*.pyc
+.pytest_cache
+run-results
+artifacts
+certs
+keys
+**/private.json
+**/*token*.txt
+Dataset/CITI
+Dataset/private
+frontend/dist
+frontend/test-results
+frontend/playwright-report
+archive
+*.docx
+*.pdf
+*.zip
+biased_leukemia_dataset.csv
+leukemia

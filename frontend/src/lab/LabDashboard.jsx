@@ -5,9 +5,10 @@
 // it ingested. The lab is always the engineer's own (the API never takes it from
 // the request); an admin can pick any lab.
 //
-// Data is SAMPLE for now (source: 'sample', flagged with the Sample data badge):
-// the response shape is the contract the lab's Docker FL client will fill later,
-// see backend/src/services/labTelemetry.js. Aggregates only, never patient rows.
+// Data is LIVE once the lab's node (Module 11 Lab Node) has checked in with its
+// node key (source: 'live'); before that it is SAMPLE (source: 'sample', flagged
+// with the Sample data badge). NodeConnect creates and manages the key. Both use
+// the shape in backend/src/services/labTelemetry.js. Aggregates only, never patient rows.
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Activity, RefreshCw, Database, Clock, Layers, ShieldCheck, Server, Lock,
@@ -22,6 +23,7 @@ import {
   Select, SelectContent, SelectItem, SelectTrigger, SelectValue,
 } from '../components/ui/select';
 import SampleBadge from '../model-health/SampleBadge';
+import NodeConnect from './NodeConnect';
 import { relativeTime, spanBetween } from '../lib/format';
 import {
   STATUS_META, HeartbeatStrip, ReportsPerDayChart, SourceBars, ConditionBars, FlaggedBars, RoundsTable, EventList,
@@ -51,7 +53,18 @@ function StatCard({ icon: Icon, label, value, sub, testId }) {
 // One-sentence status line under the page title: what the node is doing right now.
 function statusSentence(d) {
   const { node, federation } = d;
+  if (node.status === 'online' && federation.active) {
+    return `Last heartbeat ${relativeTime(node.last_heartbeat_at)}. Taking part in a federated run: round ${federation.current_round} of ${federation.total_rounds}.`;
+  }
+  if (node.status === 'online' && d.source === 'live') {
+    return `Last heartbeat ${relativeTime(node.last_heartbeat_at)}. The node is ready for the next federated run.`;
+  }
   if (node.status === 'online') return `Last heartbeat ${relativeTime(node.last_heartbeat_at)}. Updates are reaching the aggregation server on time.`;
+  if (federation.last_round_sent == null) {
+    return node.status === 'degraded'
+      ? `Heartbeats are intermittent (last ${relativeTime(node.last_heartbeat_at)}). Check the node's network link to FedHealth.`
+      : `No heartbeat for ${spanBetween(node.last_heartbeat_at)}. Check that the node's container is running and can reach FedHealth.`;
+  }
   if (node.status === 'degraded') {
     return `Heartbeats are intermittent (last ${relativeTime(node.last_heartbeat_at)}). Round updates may arrive late and be held for the next aggregation.`;
   }
@@ -126,7 +139,10 @@ export default function LabDashboard() {
   const status = STATUS_META[node.status];
   const StatusIcon = status.icon;
   const isSample = source === 'sample';
+  const isLive = source === 'live';
+  const labQuery = isAdmin && labId ? `?lab=${labId}` : '';
   const flagged = data.data.quality.flagged.reduce((s, f) => s + f.count, 0);
+  const encrypted = node.encryption.scheme && node.encryption.scheme !== 'none';
 
   return (
     <div>
@@ -135,7 +151,10 @@ export default function LabDashboard() {
           <div className="text-[11px] font-semibold uppercase tracking-wide text-primary">
             Lab node · <span className="font-mono normal-case">{lab.fl_client_id || 'not linked to an FL client'}</span>
           </div>
-          <h1 className="mt-1 text-2xl font-semibold tracking-tight text-foreground" data-testid="lab-name">{lab.name}</h1>
+          <h1 className="mt-1 flex flex-wrap items-center gap-2 text-2xl font-semibold tracking-tight text-foreground">
+            <span data-testid="lab-name">{lab.name}</span>
+            {isLive && <Badge variant="outline" className="border-success/40 bg-success/10 text-success" data-testid="live-badge">Live</Badge>}
+          </h1>
           <p className="mt-0.5 text-sm text-muted-foreground">
             {lab.district}, {lab.province}{lab.lims_type ? ` · LIMS: ${lab.lims_type}` : ''}
             {lab.enrolled_at ? ` · enrolled ${new Date(lab.enrolled_at).toLocaleDateString()}` : ''}
@@ -163,7 +182,7 @@ export default function LabDashboard() {
         <div className="mb-4 flex flex-wrap items-center gap-2 rounded-lg border border-warning/30 bg-warning/5 px-3 py-2 text-sm text-muted-foreground"
              data-testid="sample-banner">
           <SampleBadge title="This lab's node is not reporting yet; figures are generated, not measured" />
-          <span className="min-w-0 flex-1">Illustrative figures until this lab's FL client is connected. The lab details above are real.</span>
+          <span className="min-w-0 flex-1">Illustrative figures until this lab's node is connected (below). The lab details above are real.</span>
           <span className="flex items-center gap-2 text-xs">
             Preview state
             <Select value={simulate} onValueChange={setSimulate}>
@@ -177,6 +196,8 @@ export default function LabDashboard() {
           </span>
         </div>
       )}
+
+      {!isLive && <NodeConnect connection={data.connection} labQuery={labQuery} onChange={load} />}
 
       {err && <p className="mb-3 text-sm text-destructive" data-testid="lab-error">Could not refresh: {err}. Showing the last data received.</p>}
 
@@ -204,10 +225,16 @@ export default function LabDashboard() {
         <StatCard icon={Clock} label="Last report received" testId="stat-last-report" value={relativeTime(data.data.last_report_at)}
                   sub={`heartbeat ${relativeTime(node.last_heartbeat_at)}`} />
         <StatCard icon={Layers} label="Training rounds" testId="stat-rounds"
-                  value={`${federation.rounds_participated} / ${federation.total_rounds}`}
-                  sub={`last update ${relativeTime(federation.last_update_sent_at)}`} />
-        <StatCard icon={ShieldCheck} label="Reports accepted" testId="stat-accepted" value={`${data.data.quality.accepted_pct}%`}
-                  sub={`${flagged} flagged in 30 days`} />
+                  value={isLive ? federation.rounds_participated.toLocaleString() : `${federation.rounds_participated} / ${federation.total_rounds}`}
+                  sub={isLive && federation.active ? `round ${federation.current_round} of ${federation.total_rounds} in progress`
+                    : federation.last_update_sent_at ? `last update ${relativeTime(federation.last_update_sent_at)}` : 'no training round yet'} />
+        {isLive ? (
+          <StatCard icon={ShieldCheck} label="Local rows accepted" testId="stat-accepted" value={`${data.data.quality.accepted_pct}%`}
+                    sub={`${flagged} of ${(data.data.quality.rows_total || 0).toLocaleString()} flagged`} />
+        ) : (
+          <StatCard icon={ShieldCheck} label="Reports accepted" testId="stat-accepted" value={`${data.data.quality.accepted_pct}%`}
+                    sub={`${flagged} flagged in 30 days`} />
+        )}
       </div>
 
       <div className="grid items-start gap-5 lg:grid-cols-[1.5fr_1fr]">
@@ -225,13 +252,21 @@ export default function LabDashboard() {
               <dd className="text-right font-mono text-xs text-foreground">{node.client_version}</dd>
               <dt className="flex items-center gap-1.5 text-muted-foreground"><Lock className="size-3.5" /> Encryption</dt>
               <dd className="text-right text-foreground">
-                {node.encryption.scheme === 'paillier' ? 'Paillier' : node.encryption.scheme} {node.encryption.key_bits}-bit
-                {node.encryption.key_loaded ? '' : ' (key not loaded)'}
+                {encrypted
+                  ? <>{node.encryption.scheme === 'paillier' ? 'Paillier' : node.encryption.scheme} {node.encryption.key_bits}-bit{node.encryption.key_loaded ? '' : ' (key not loaded)'}
+                      {node.encryption.key_id && <span className="block font-mono text-xs text-muted-foreground" data-testid="node-key-id">key {node.encryption.key_id}</span>}</>
+                  : isLive ? 'No Paillier key' : 'Not in use yet'}
               </dd>
               <dt className="text-muted-foreground">Transport</dt>
               <dd className="text-right text-foreground">{node.encryption.transport}</dd>
             </dl>
-            <p className="mt-3 text-xs text-muted-foreground">Model updates are encrypted before they leave the lab; the aggregation server never sees plaintext weights.</p>
+            <p className="mt-3 text-xs text-muted-foreground">
+              {encrypted
+                ? "The node holds the federation's private key, so it can join encrypted runs: its model updates are encrypted before they leave the lab and the aggregation server never sees plaintext weights."
+                : isLive
+                  ? "This node can join plaintext federated runs. For encrypted runs, put the federation's private.json in the node's keys folder and restart it."
+                  : 'This node sends only counts and its status. Model updates, encrypted before they leave the lab, start when it joins federated training.'}
+            </p>
           </CardContent>
         </Card>
       </div>
@@ -262,19 +297,28 @@ export default function LabDashboard() {
             Federated rounds
             <span className="ml-2 text-sm font-normal text-muted-foreground">
               {federation.local_train_rows.toLocaleString()} local training rows per round
+              {isLive && federation.active && ` · run in progress (${federation.encryption === 'paillier' ? 'encrypted' : 'plaintext'})`}
             </span>
           </CardTitle>
         </CardHeader>
-        <CardContent><RoundsTable rounds={federation.recent_rounds} totalRounds={federation.total_rounds} /></CardContent>
+        <CardContent>
+          {federation.recent_rounds.length
+            ? <RoundsTable rounds={federation.recent_rounds} totalRounds={federation.total_rounds} />
+            : <p className="text-sm text-muted-foreground" data-testid="no-rounds">This node has not taken part in a federated training round yet. Its local data is checked and ready.</p>}
+        </CardContent>
       </Card>
 
       <div className="mt-5 grid items-start gap-5 lg:grid-cols-2">
         <Card>
-          <CardHeader><CardTitle>Data quality: reports flagged (30 days)</CardTitle></CardHeader>
+          <CardHeader><CardTitle>{isLive ? 'Data quality: rows flagged in the lab\'s data' : 'Data quality: reports flagged (30 days)'}</CardTitle></CardHeader>
           <CardContent>
-            <FlaggedBars rows={data.data.quality.flagged} />
+            {isLive && !flagged
+              ? <p className="text-sm text-muted-foreground">{data.data.quality.rows_total ? 'No rows flagged.' : 'The node has not reported a data check yet.'}</p>
+              : <FlaggedBars rows={data.data.quality.flagged} />}
             <p className="mt-3 text-xs text-muted-foreground">
-              Flagged reports are the ones the lab's validation held back, for example when no unit was printed or a value was implausible.
+              {isLive
+                ? `Rows in the lab's data folder that failed the node's checks; they are not used for training. Checked ${relativeTime(data.data.quality.checked_at)}; the rows never leave the lab.`
+                : 'Flagged reports are the ones the lab\'s validation held back, for example when no unit was printed or a value was implausible.'}
             </p>
           </CardContent>
         </Card>
@@ -283,6 +327,8 @@ export default function LabDashboard() {
           <CardContent><EventList events={data.events} /></CardContent>
         </Card>
       </div>
+
+      {isLive && <div className="mt-5"><NodeConnect connection={data.connection} labQuery={labQuery} onChange={load} /></div>}
     </div>
   );
 }

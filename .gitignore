@@ -30,3 +30,10 @@ Dataset/private/
 **/*[Cc][Ii][Tt][Ii]*.csv
 **/*[Cc][Ii][Tt][Ii]*.xls
 **/*[Cc][Ii][Tt][Ii]*.xlsx
+
+# Lab node: a lab's own data and settings never go to GitHub.
+Module 11 Lab Node/data/
+# Paillier keys, TLS certificates and lab kits made by the tools/ scripts.
+Module 9 Docker Compose/federation-keys/
+Module 9 Docker Compose/certs/
+dist/

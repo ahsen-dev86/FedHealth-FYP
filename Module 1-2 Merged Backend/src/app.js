@@ -17,6 +17,7 @@ const authRoutes = require('./auth/routes');
 const helpRoutes = require('./routes/help');
 const modelHealthRoutes = require('./routes/modelHealth');
 const labRoutes = require('./routes/lab');
+const nodeRoutes = require('./routes/node');
 const reportRoutes = require('./routes/reports');
 const predictionRoutes = require('./routes/predictions');
 const nihRoutes = require('./routes/nih');
@@ -84,6 +85,9 @@ function createApp() {
     message: { error: 'Too many requests. Wait a moment and try again.' },
   }));
 
+  // A lab node's federated update can be Paillier ciphertext (about 3.6 MB at 2048 bits);
+  // only that node-key-protected route gets the larger limit.
+  app.use('/node/fl/update', express.json({ limit: '16mb' }));
   app.use(express.json({ limit: '1mb' })); // parse JSON bodies; cap size to blunt payload-flood abuse
 
   app.get('/health/inference', asyncHandler(async (req, res) => {
@@ -95,6 +99,7 @@ function createApp() {
   app.use('/help', helpRoutes);
   app.use('/model-health', modelHealthRoutes);
   app.use('/lab', labRoutes);
+  app.use('/node', nodeRoutes); // lab nodes, authenticated by node key (not a user session)
   // Module 6 domain API, mounted at the root (paths used by the frontend client).
   app.use(reportRoutes);
   app.use(predictionRoutes);
