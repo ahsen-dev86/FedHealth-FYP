@@ -234,7 +234,10 @@ systemctl enable -q caddy
 systemctl reload caddy || systemctl restart caddy
 
 log "Health"
-for i in $(seq 1 60); do curl -fsS http://127.0.0.1:4000/health >/dev/null 2>&1 && break; sleep 3; done
+# TensorFlow takes a minute or two to load the models on first start.
+for port in 4000 8000 8001; do
+  for i in $(seq 1 60); do curl -fsS http://127.0.0.1:$port/health >/dev/null 2>&1 && break; sleep 3; done
+done
 for u in 8000/health 8001/health 8002/health 4000/health 4000/health/inference; do
   printf '%-28s %s\n' "127.0.0.1:$u" "$(curl -fsS -o /dev/null -w '%{http_code}' http://127.0.0.1:$u || echo down)"
 done
