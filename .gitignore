@@ -30,6 +30,9 @@ Dataset/private/
 **/*[Cc][Ii][Tt][Ii]*.csv
 **/*[Cc][Ii][Tt][Ii]*.xls
 **/*[Cc][Ii][Tt][Ii]*.xlsx
+# Citi Lab report PDFs (folder of real patient CBC reports) and any PDF named after the lab.
+citilabs/
+**/*[Cc][Ii][Tt][Ii]*.pdf
 
 # Lab node: a lab's own data and settings never go to GitHub.
 Module 11 Lab Node/data/
