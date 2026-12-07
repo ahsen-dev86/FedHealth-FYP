@@ -2,7 +2,7 @@
 #
 #   1. On FedHealth, open Lab Node and click "Create node key".
 #   2. copy .env.example .env, and paste the two lines the page shows.
-#   3. Put the lab's CSV or Excel files in ./data (or set LAB_DATA_DIR in .env).
+#   3. Put the lab's CSV / Excel files or PDF CBC reports in ./data (or set LAB_DATA_DIR in .env).
 #   4. docker compose up -d
 # The Lab Node page then shows this node live. Stop with: docker compose down
 
