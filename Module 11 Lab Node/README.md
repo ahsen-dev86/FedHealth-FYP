@@ -44,7 +44,7 @@ The administrator gives the lab the **lab kit** (`tools\make-lab-kit.ps1` makes
    ```
    copy .env.example .env        (Linux: cp .env.example .env)
    ```
-   Paste the two lines into `.env`. Put the lab's CSV or Excel (.xlsx) files in `./data`, or set
+   Paste the two lines into `.env`. Put the lab's CSV or Excel (.xlsx) files, or its PDF CBC reports, in `./data`, or set
    `LAB_DATA_DIR` in `.env` to the folder that holds them.
 3. **Keys folder** (`./keys`): put FedHealth's `ca.crt` there when the server uses its own
    certificate authority (add `FEDHEALTH_CA_CERT=/keys/ca.crt` to `.env`), and the
@@ -117,7 +117,7 @@ Roll-out, in order:
 5. **Give each technician their login** from `lab-sites.txt`: email, password and an authenticator key
    (Google/Microsoft Authenticator > enter a setup key). Administrators already have access to all labs.
 
-To feed a lab more data, drop CSV or Excel files in the kit's `data` folder; the node notices
+To feed a lab more data, drop CSV, Excel or PDF report files in the kit's `data` folder; the node notices
 within a minute. Regenerate the demo slices with `python tools/make-lab-data.py`.
 
 ## Data format
@@ -130,6 +130,37 @@ CSV or Excel (.xlsx, first row = header, every worksheet is read) files in the d
 | `label` | yes | `healthy`, `anemia`, `thalassemia` or `leukemia` (the confirmed diagnosis) |
 | `row_id` | no | duplicates are flagged |
 | `split` | no | rows not marked `train` are not used for training |
+
+### PDF CBC reports
+
+The node also reads a lab's printed CBC reports as PDFs, one patient per file (for example
+Citi Lab's "CP (Complete Blood Picture)"). Drop the PDFs in the data folder like any other file.
+From each report it reads only:
+
+- the ten CBC values, from lines such as `Haemoglobin 9.1 gm/dL ...`, `WBC Count (TLC) 15,900 /uL`,
+  `Platelet Count 2,30,000 /uL`, `Polymorphs 81 %`, `RDW-CV 17.0 %`. Counts per uL are converted
+  to 10^3/uL; a missing value (most reports have no RDW) is imputed like an empty CSV cell;
+- the label, from a `Diagnosis:` / `Final diagnosis:` line if the report has one, otherwise from the
+  pathologist's `Comments:`. The mapping is deliberately conservative:
+
+  | Comment says | Label |
+  |---|---|
+  | anaemia of any kind (microcytic hypochromic, normocytic, mixed deficiency...) | `anemia` |
+  | thalassaemia (trait) as a finding | `thalassemia` |
+  | leukaemia or blasts as a finding | `leukemia` |
+  | only "normocytic normochromic blood picture" (and "please correlate clinically") | `healthy` |
+  | a condition only "to rule out" / "to exclude", another finding (platelets, white cells, erythrocytosis), or no comment | not used: flagged "PDF report without a usable diagnosis comment" |
+
+Names, MR numbers, doctors and any other text on the report are not read, and only counts are reported,
+as for CSV files. A pathologist's comment is an opinion on the CBC, not a confirmed diagnosis (no ferritin
+or electrophoresis result): fine for demonstrating federated training on a lab's real reports, but a
+labelled CSV or Excel export of confirmed diagnoses is the better training source. Scanned (image-only)
+PDFs have no text and are counted as "PDF report with no CBC values found".
+
+On Citi Lab's 100-report sample, every value read matches a separate `pdftotext` extraction;
+23 reports have a usable comment (18 anaemia, 5 healthy) and train, 77 are flagged.
+
+### Row checks
 
 A row is accepted under the same rules training applies (`Module 4 FL/task.py`):
 numeric values inside `fedhealth_ml.schema.PLAUSIBLE_RANGES`, at least one value,
@@ -178,4 +209,4 @@ A kit for that image without the bundled image file:
 - Every chosen lab must answer every round; there is no partial aggregation.
 - A run's final network is recorded, not deployed. In an encrypted run only the labs can
   decrypt it.
-- Data must be in canonical units; LIMS connectors other than CSV and .xlsx files are not included (old .xls files must be saved as .xlsx).
+- CSV and Excel data must be in canonical units (PDF reports are converted); LIMS connectors other than CSV, .xlsx and text PDF reports are not included (old .xls files must be saved as .xlsx; scanned PDFs need OCR first).

@@ -12,7 +12,7 @@ Patient rows never leave this container.
 Configuration (environment, normally the node's .env):
   FEDHEALTH_URL        FedHealth API address, e.g. https://fedhealth.example.org/api
   FEDHEALTH_NODE_KEY   the key created on the Lab Node page (fhn_...)
-  DATA_DIR             folder with the lab's CSV / Excel files (default /data, mounted read-only)
+  DATA_DIR             folder with the lab's CSV / Excel files or PDF CBC reports (default /data, mounted read-only)
   FEDHEALTH_CA_CERT   CA certificate to trust for FedHealth's HTTPS (optional;
                        needed for the self-signed certificate of a test server)
   FEDHEALTH_PAILLIER_KEY  the federation's Paillier private key (Module 5
@@ -23,12 +23,14 @@ Optional: HEARTBEAT_S, SCAN_S (defaults come from the server), LOG_LEVEL.
 Data files: CSV or Excel (.xlsx) files with the ten CBC columns (WBC, RBC, HGB, HCT, MCV, MCH, MCHC,
 RDW, PLT, NEUTp) in canonical units (see fedhealth_ml.schema.UNITS) and a
 `label` column (healthy, anemia, thalassemia, leukemia). Optional: row_id, split.
+PDF CBC reports (one patient per file): see parse_cbc_report.
 """
 import csv
 import json
 import logging
 import math
 import os
+import re
 import signal
 import ssl
 import sys
@@ -42,7 +44,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from fedhealth_ml import schema  # noqa: E402  (the shared four-class contract)
 
-VERSION = "fedhealth-lab-node 1.1.0"
+VERSION = "fedhealth-lab-node 1.2.0"
 # Touched after every heartbeat FedHealth accepted; the Docker health check reads it.
 HEALTH_FILE = Path(os.environ.get("HEALTH_FILE", "/tmp/fedhealth-node-ok"))
 log = logging.getLogger("lab-node")
@@ -90,11 +92,11 @@ def check_row(row):
     return None
 
 
-DATA_SUFFIXES = (".csv", ".xlsx")
+DATA_SUFFIXES = (".csv", ".xlsx", ".pdf")
 
 
 def data_files(data_dir):
-    """The lab's data files: *.csv and *.xlsx (not Excel's ~$ lock files or hidden files)."""
+    """The lab's data files: *.csv, *.xlsx and *.pdf (not Excel's ~$ lock files or hidden files)."""
     try:
         return sorted(p for p in Path(data_dir).iterdir()
                       if p.is_file() and p.suffix.lower() in DATA_SUFFIXES
@@ -111,9 +113,105 @@ def _cell(v):
     return str(v).strip()
 
 
+# ------------------------------------------------------- PDF CBC reports --
+# A lab's printed CBC report (one patient per PDF, e.g. Citi Lab's "CP (Complete
+# Blood Picture)"): one line per test, "<test name> <value> <unit> <reference range>".
+# Only the ten CBC values and the pathologist's comment are read; names, MR
+# numbers and any other identifiers on the report are ignored.
+R_PDF_NO_DIAGNOSIS = "PDF report without a usable diagnosis comment"
+R_PDF_NO_VALUES = "PDF report with no CBC values found"
+
+# Test-name patterns per feature, matched at the start of a line (first match wins,
+# so "MCHC" is tried before "MCH" and absolute counts never match NEUTp).
+_PDF_FIELDS = [
+    ("HGB", r"(?:haemoglobin|hemoglobin|hb|hgb)\b"),
+    ("WBC", r"(?:wbc(?:\s+count)?\s*\(tlc\)|wbc(?:\s+count)?\b|tlc\b|total\s+leu[ck]ocyte\s+count\b)"),
+    ("RBC", r"(?:total\s+rbc|rbc(?:\s+count)?|red\s+(?:blood\s+)?cell\s+count)\b"),
+    ("HCT", r"(?:hct|pcv|ha?ematocrit)\b"),
+    ("MCHC", r"mchc\b"),
+    ("MCH", r"mch\b"),
+    ("MCV", r"mcv\b"),
+    ("RDW", r"rdw(?:[-\s]?cv)?\b"),
+    ("PLT", r"(?:platelet\s+count|platelets|plt)\b"),
+    ("NEUTp", r"(?:polymorphs|neutrophils|neutrophil\s*%|neut\s*%)"),
+]
+_NUMBER = r"([0-9][0-9,]*\.?[0-9]*)"
+# Units the report may use instead of FedHealth's canonical ones: (feature, divisor
+# applied when the value is too large to be canonical).
+_RESCALE = {"WBC": (200, 1000), "PLT": (1500, 1000), "HGB": (30, 10), "RBC": (100, 1_000_000)}
+
+
+def _pdf_text(path):
+    from pypdf import PdfReader  # only needed for PDF reports
+    return "\n".join((page.extract_text() or "") for page in PdfReader(str(path)).pages)
+
+
+def pdf_comment(text):
+    """The pathologist's comment block ("Comments: ..."), whitespace-collapsed."""
+    m = re.search(r"comments?\s*:\s*(.*?)(?:\n\s*(?:machine\s+remarks|note\s*:|page\s+\d)|\Z)", text, re.I | re.S)
+    return re.sub(r"\s+", " ", m.group(1)).strip() if m else ""
+
+
+def label_from_comment(comment):
+    """Map the pathologist's comment to a training label, or None when it does not
+    clearly name one of the four classes. Conservative on purpose: a condition only
+    "to rule out" / "to exclude" does not count, and a picture with any other
+    finding (platelets, white cells, erythrocytosis) is not labelled healthy."""
+    c = comment.lower().replace("anaemi", "anemi").replace("leukaemi", "leukemi").replace("haem", "hem")
+    if not c:
+        return None
+    hedged = lambda term: re.search(rf"(?:rule\s+out|exclude|r/o|\?)[^.]*{term}", c)  # noqa: E731
+    if re.search(r"leukemi|blast", c) and not hedged(r"(?:leukemi|blast)"):
+        return "leukemia"
+    if "thalassemi" in c and not hedged("thalassemi"):
+        return "thalassemia"
+    if re.search(r"\banemi", c) and not re.search(r"\bno\s+(?:evidence\s+of\s+)?anemi", c):
+        return "anemia"
+    findings = [s.strip(" .-") for s in re.split(r"(?:^|\s)-\s|\.\s", c) if s.strip(" .-")]
+    normal = lambda s: re.fullmatch(r"(?:normocytic\s+normochromic\s+(?:blood\s+)?picture|please\s+correlate\s+clinically)", s)  # noqa: E731
+    if findings and all(normal(s) for s in findings) and any("normocytic" in s for s in findings):
+        return "healthy"
+    return None
+
+
+def parse_cbc_report(text):
+    """One row (dict of strings, canonical units) from a CBC report's text."""
+    row = {f: "" for f in schema.FEATURES}
+    for line in text.splitlines():
+        line = line.strip()
+        for feature, pattern in _PDF_FIELDS:
+            if row[feature]:
+                continue
+            m = re.match(rf"{pattern}\s*[:\-]?\s*{_NUMBER}", line, re.I)
+            if not m or (feature == "NEUTp" and re.match(r"absolute", line, re.I)):
+                continue
+            value = float(m.group(1).replace(",", ""))
+            limit, divisor = _RESCALE.get(feature, (None, None))
+            if limit and value > limit:
+                value /= divisor
+            row[feature] = f"{value:.4g}"
+            break
+    comment = pdf_comment(text)
+    explicit = re.search(r"(?:final\s+)?diagnosis\s*:\s*(healthy|normal|anemia|anaemia|thalassemia|thalassaemia|leukemia|leukaemia)", text, re.I)
+    if explicit:
+        word = explicit.group(1).lower().replace("ae", "e")
+        row["label"] = "healthy" if word == "normal" else word
+    else:
+        row["label"] = label_from_comment(comment) or ""
+    if not any(row[f] for f in schema.FEATURES):
+        row["_reason"] = R_PDF_NO_VALUES
+    elif not row["label"]:
+        row["_reason"] = R_PDF_NO_DIAGNOSIS
+    return row
+
+
 def read_tables(path):
     """Yield (columns, rows) for a data file: one table for a CSV, one per
-    worksheet for an Excel file (first row = header). Rows are dicts of strings."""
+    worksheet for an Excel file (first row = header), one single-row table for
+    a PDF CBC report. Rows are dicts of strings."""
+    if path.suffix.lower() == ".pdf":
+        yield {"label", *schema.FEATURES}, [parse_cbc_report(_pdf_text(path))]
+        return
     if path.suffix.lower() == ".xlsx":
         from openpyxl import load_workbook  # only needed for Excel files
         wb = load_workbook(path, read_only=True, data_only=True)
@@ -137,7 +235,7 @@ def read_tables(path):
 
 
 def scan(data_dir, collect=False):
-    """Check every CSV / Excel file in data_dir. Returns a summary of counts only.
+    """Check every CSV / Excel / PDF file in data_dir. Returns a summary of counts only.
 
     With collect=True also returns the accepted rows (feature values, None when
     empty) and their labels, for local training; these never leave the node."""
@@ -160,7 +258,7 @@ def scan(data_dir, collect=False):
                 log.warning("%s is missing columns: %s", path.name, sorted({"label", *schema.FEATURES} - columns))
                 continue
             for row in rows:
-                reason = check_row(row)
+                reason = row.get("_reason") or check_row(row)
                 row_id = (row.get("row_id") or "").strip()
                 if reason is None and row_id:
                     if row_id in seen_ids:
@@ -185,7 +283,7 @@ def scan(data_dir, collect=False):
 
 
 def data_signature(data_dir):
-    """Cheap change detector: names, sizes and modification times of the CSV files."""
+    """Cheap change detector: names, sizes and modification times of the data files."""
     try:
         return tuple(sorted((p.name, p.stat().st_size, p.stat().st_mtime_ns)
                             for p in data_files(data_dir)))
@@ -293,7 +391,7 @@ class Node:
         self.api.post("summary", summary)
         if summary != self.last_summary:
             if not summary["files"]:
-                self.event("warn", f"No CSV or Excel files in the data folder ({self.data_dir}); nothing to train on yet")
+                self.event("warn", f"No CSV, Excel or PDF files in the data folder ({self.data_dir}); nothing to train on yet")
             else:
                 flagged = summary["rows_total"] - summary["rows_accepted"]
                 self.event("warn" if flagged else "info",

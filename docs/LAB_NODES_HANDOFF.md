@@ -6,7 +6,7 @@ to end on a laptop; **it has never run against the live server**. The live serve
 (`https://130-210-106-228.sslip.io`) still runs the old code and answers `404` for `/node/*`.
 
 Goal: three partner labs (**Citi Lab**, **IDC**, **Chughtai Lab**) each run a Docker node on their
-own laptop (Usman's, Annas's and a friend's in Gujranwala). Each node reads that lab's CSV or Excel
+own laptop (Usman's, Annas's and a friend's in Gujranwala). Each node reads that lab's CSV, Excel or PDF CBC report
 files and reports to the live FedHealth. A lab technician who signs in sees only their own lab; an
 admin sees every lab.
 

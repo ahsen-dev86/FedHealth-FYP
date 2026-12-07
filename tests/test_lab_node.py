@@ -79,6 +79,94 @@ def test_scan_empty_folder(tmp_path):
     assert node_agent.scan(tmp_path) == {"files": 0, "rows_total": 0, "rows_accepted": 0, "flagged": [], "by_label": []}
 
 
+
+# ---- PDF CBC reports (made-up values; layout of a printed "Complete Blood Picture") ----
+REPORT = """Name: (ignored)   MR No: 12345
+Gender: Female
+Age: 30 year
+Test Name Results Previous Results Units Reference Ranges
+Haemoglobin 9.1 gm/dL Male : 13-17
+WBC Count (TLC) 15,900 /uL Adult : 4,000 - 10,000
+Polymorphs 81 % 40 - 80
+Total RBC 4.66 millions/ul Male : 4.5 - 5.5
+HCT 29.2 % Male : 40 - 50
+MCV 62.6 fl 76 - 96
+MCH 19.6 pg 27 - 32
+MCHC 31.2 gm/dL 31.5 - 34.5
+RDW-CV 17.0 % 11.6 - 14.6
+Platelet Count 2,30,000 /uL 1,50,000 - 4,10,000
+Absolute Neutrophil Count 12900 /uL Adult : 2000 - 7000
+Comments: - Neutrophil Leukocytosis. - Microcytic Hypochromic anemia. - Please
+correlate clinically.
+Machine Remarks: (Mindray BC-780)
+"""
+
+
+def test_parse_cbc_report_reads_values_in_canonical_units():
+    row = node_agent.parse_cbc_report(REPORT)
+    assert {f: row[f] for f in node_agent.schema.FEATURES} == {
+        "HGB": "9.1", "WBC": "15.9", "NEUTp": "81", "RBC": "4.66", "HCT": "29.2", "MCV": "62.6",
+        "MCH": "19.6", "MCHC": "31.2", "RDW": "17", "PLT": "230"}
+    assert row["label"] == "anemia" and "_reason" not in row
+    assert node_agent.check_row(row) is None
+    assert "12345" not in json.dumps(row)  # identifiers on the report are not read
+
+
+@pytest.mark.parametrize("comment,label", [
+    ("- Microcytic Hypochromic anemia. - Please correlate clinically.", "anemia"),
+    ("- Mixed Deficiency Anaemia.", "anemia"),
+    ("- Normocytic normochromic blood picture.", "healthy"),
+    ("- Normocytic normochromic blood picture. - Please correlate clinically.", "healthy"),
+    ("- Beta Thalassemia trait.", "thalassemia"),
+    ("- Blasts seen. Acute leukaemia.", "leukemia"),
+    # hedged or outside the four classes: not used for training
+    ("- Microcytic hypochromic blood picture. - Erythrocytosis. Advised - Hb-Electrophoresis to rule out Thalassemia trait.", None),
+    ("- Normocytic normochromic blood picture. - Mild thrombocytopenia.", None),
+    ("- Neutrophil leukocytosis. - Please correlate clinically.", None),
+    ("", None),
+])
+def test_label_from_comment_is_conservative(comment, label):
+    assert node_agent.label_from_comment(comment) == label
+
+
+def test_parse_cbc_report_flags_reports_it_cannot_use():
+    no_comment = REPORT.split("Comments:")[0]
+    assert node_agent.parse_cbc_report(no_comment)["_reason"] == node_agent.R_PDF_NO_DIAGNOSIS
+    assert node_agent.parse_cbc_report("Page 1 of 1\nNo results")["_reason"] == node_agent.R_PDF_NO_VALUES
+    explicit = node_agent.parse_cbc_report(no_comment + "Final diagnosis: Thalassaemia\n")
+    assert explicit["label"] == "thalassemia" and "_reason" not in explicit
+
+
+def _pdf(lines):
+    """A minimal one-page PDF with one text line per entry (Helvetica)."""
+    esc = lambda t: t.replace("\\", "\\\\").replace("(", "\\(").replace(")", "\\)")  # noqa: E731
+    stream = "BT /F1 9 Tf 40 800 Td 11 TL " + " ".join(f"({esc(l)}) Tj T*" for l in lines) + " ET"
+    objs = ["<< /Type /Catalog /Pages 2 0 R >>", "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>",
+            f"<< /Length {len(stream)} >>\nstream\n{stream}\nendstream",
+            "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>"]
+    out, offsets = "%PDF-1.4\n", []
+    for i, o in enumerate(objs, 1):
+        offsets.append(len(out))
+        out += f"{i} 0 obj\n{o}\nendobj\n"
+    xref = len(out)
+    out += f"xref\n0 {len(objs) + 1}\n0000000000 65535 f \n" + "".join(f"{o:010d} 00000 n \n" for o in offsets)
+    return (out + f"trailer\n<< /Size {len(objs) + 1} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n").encode("latin-1")
+
+
+def test_scan_reads_pdf_reports_alongside_csv(tmp_path):
+    pytest.importorskip("pypdf")
+    (tmp_path / "1.pdf").write_bytes(_pdf(REPORT.replace("\ncorrelate", " correlate").splitlines()))
+    (tmp_path / "2.pdf").write_bytes(_pdf(REPORT.split("Comments:")[0].splitlines()))  # no diagnosis
+    (tmp_path / "3.pdf").write_bytes(b"%PDF-1.4 broken")
+    write(tmp_path, "more.csv", HEADER + GOOD.format(id=9))
+    s, rows, labels = node_agent.scan(tmp_path, collect=True)
+    assert s["files"] == 4 and s["rows_total"] == 3 and s["rows_accepted"] == 2
+    flagged = {f["reason"]: f["count"] for f in s["flagged"]}
+    assert flagged[node_agent.R_PDF_NO_DIAGNOSIS] == 1 and any(r.startswith("Unreadable file (3.pdf)") for r in flagged)
+    assert labels == ["anemia", "anemia"]
+    assert rows[0] == [15.9, 4.66, 9.1, 29.2, 62.6, 19.6, 31.2, 17.0, 230.0, 81.0]
+
 def test_node_reports_heartbeat_summary_and_events(tmp_path):
     write(tmp_path, "a.csv", HEADER + GOOD.format(id=1))
     received = []
